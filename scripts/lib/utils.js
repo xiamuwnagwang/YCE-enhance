@@ -1342,7 +1342,6 @@ function completeJsonLine(buffer) {
 // ALL_PROXY, so mirror an http(s) ALL_PROXY (curl-style, common under WSL) onto
 // the two variables it does read.
 const ENV_PROXY_FLAG = "--use-env-proxy";
-const ENV_PROXY_MIN_NODE_MAJOR = 24;
 const ENV_PROXY_OPT_OUT = "YCE_USE_ENV_PROXY";
 const ENV_PROXY_REEXEC_MARKER = "YCE_ENV_PROXY_REEXEC";
 const PROXY_ENV_KEYS = ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"];
@@ -1359,13 +1358,13 @@ function isHttpProxyUrl(value) {
   return /^https?:\/\//i.test(String(value || "").trim());
 }
 
-function nodeMajorVersion(version = process.versions.node) {
-  const match = /^v?(\d+)/.exec(String(version || "").trim());
-  return match ? Number(match[1]) : 0;
-}
-
-function nodeSupportsEnvProxy(version = process.versions.node) {
-  return nodeMajorVersion(version) >= ENV_PROXY_MIN_NODE_MAJOR;
+function nodeSupportsEnvProxy(version) {
+  if (version === undefined && process.allowedNodeEnvironmentFlags?.has) {
+    return process.allowedNodeEnvironmentFlags.has(ENV_PROXY_FLAG);
+  }
+  const m = /^v?(\d+)(?:\.(\d+))?/.exec(String(version ?? process.versions.node).trim());
+  const [major, minor] = m ? [Number(m[1]), Number(m[2] || 0)] : [0, 0];
+  return major > 24 || (major === 24 && minor >= 5) || (major === 22 && minor >= 21);
 }
 
 function proxyEnvPresent(env) {
@@ -1431,7 +1430,7 @@ function withNodeEnvProxy(sourceEnv) {
   if (!nodeSupportsEnvProxy() || !proxyEnvPresent(env)) return { env, applied: false };
 
   const nodeOptions = String(env.NODE_OPTIONS || "").trim();
-  if (nodeOptions.split(/\s+/).includes(ENV_PROXY_FLAG)) return { env, applied: false };
+  if (nodeOptions.split(/\s+/).includes(ENV_PROXY_FLAG) || String(env.NODE_USE_ENV_PROXY || "").trim() === "1") return { env, applied: false };
 
   env.NODE_OPTIONS = nodeOptions ? `${ENV_PROXY_FLAG} ${nodeOptions}` : ENV_PROXY_FLAG;
   env[ENV_PROXY_REEXEC_MARKER] = "1";
@@ -1444,11 +1443,11 @@ function runCommand(command, args, options = {}) {
   const { env: childEnv, applied: envProxyApplied } = withNodeEnvProxy(
     env ? { ...process.env, ...env } : process.env
   );
-  // The flag is only safe on an interpreter that understands it, so when it was
-  // injected route a bare "node" through process.execPath (this node, known to
+  // The flag is only safe on an interpreter that understands it, so when it is
+  // present route a bare "node" through process.execPath (this node, known to
   // support it) rather than letting PATH pick a possibly older release that
   // would die on an unknown option. The engine keeps its own argv.
-  const spawnCommand = envProxyApplied && command === "node" ? process.execPath : command;
+  const spawnCommand = (envProxyApplied || String(childEnv.NODE_OPTIONS || "").trim().split(/\s+/).includes(ENV_PROXY_FLAG)) && command === "node" ? process.execPath : command;
 
   return new Promise((resolve) => {
     const child = spawn(spawnCommand, args, {
@@ -1561,6 +1560,7 @@ module.exports = {
   toBoundedInt,
   normalizeExcludePaths,
   toPositiveInt,
+  nodeSupportsEnvProxy,
   withNodeEnvProxy,
   envProxySourceEnv,
   PLAN_DISABLED_MESSAGE,

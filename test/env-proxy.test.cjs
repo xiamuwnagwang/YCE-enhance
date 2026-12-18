@@ -1,12 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { withNodeEnvProxy, envProxySourceEnv } = require("../scripts/lib/utils");
+const { nodeSupportsEnvProxy, withNodeEnvProxy, envProxySourceEnv } = require("../scripts/lib/utils");
 
-// node 只认 HTTP(S)_PROXY，且只在启动前带 --use-env-proxy 时才生效；低于 v24 时这个
-// 开关不存在，相关断言只能跳过（CLI 在那种 node 上照旧直连，行为与改动前一致）。
-const nodeMajor = Number(String(process.versions.node).split(".")[0]);
-const supportsEnvProxy = nodeMajor >= 24;
+// node 只认 HTTP(S)_PROXY，且只在启动前带 --use-env-proxy 时才生效；支持该参数的版本
+// （Node >= 22.21 / >= 24.5，运行时以 process.allowedNodeEnvironmentFlags 为准）才会注入。
+const supportsEnvProxy = nodeSupportsEnvProxy();
 const skipOnOldNode = supportsEnvProxy ? false : `node v${process.versions.node} 不支持 --use-env-proxy`;
 
 // .env 回退只挑代理键：这组键名是它与「整份 .env 灌进子进程」的分界线，
@@ -57,6 +56,26 @@ test("NODE_OPTIONS 里已有开关时不重复注入", { skip: skipOnOldNode }, 
     NODE_OPTIONS: "--use-env-proxy",
   });
   assert.equal(applied, false);
+});
+
+test("NODE_USE_ENV_PROXY=1 已开启时不再重复注入与重启", { skip: skipOnOldNode }, () => {
+  const { applied } = withNodeEnvProxy({
+    HTTPS_PROXY: "http://127.0.0.1:7890",
+    NODE_USE_ENV_PROXY: "1",
+  });
+  assert.equal(applied, false);
+});
+
+test("nodeSupportsEnvProxy 按版本精确放行 Node 22.21+ 与 24.5+", () => {
+  assert.equal(nodeSupportsEnvProxy("20.19.0"), false);
+  assert.equal(nodeSupportsEnvProxy("22.20.0"), false);
+  assert.equal(nodeSupportsEnvProxy("22.21.0"), true);
+  assert.equal(nodeSupportsEnvProxy("22.23.2"), true);
+  assert.equal(nodeSupportsEnvProxy("23.11.0"), false);
+  assert.equal(nodeSupportsEnvProxy("24.0.0"), false);
+  assert.equal(nodeSupportsEnvProxy("24.4.0"), false);
+  assert.equal(nodeSupportsEnvProxy("24.5.0"), true);
+  assert.equal(nodeSupportsEnvProxy("25.6.1"), true);
 });
 
 test("YCE_USE_ENV_PROXY=0 时整体关掉，代理变量照旧留在环境里", { skip: skipOnOldNode }, () => {
