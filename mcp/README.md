@@ -2,7 +2,19 @@
 
 stdio MCP server，把本仓的 YCE CLI（`scripts/yce.js`）包成 6 个工具。它只负责转发：每个工具都 `spawn` 一次 `scripts/yce.js`，不复制 `scripts/lib/orchestrator.js` 的分发逻辑，也不直连引擎。模式、参数表、闸门判据仍然只有 CLI 一个来源。
 
-MCP 版本走自己的 `2.0` 序列：当前 `2.0.3`，与 skill 版本各自独立。
+MCP 版本走自己的 `2.0` 序列：当前 `2.1.0`，与 skill 版本各自独立。
+
+## 2.1.0 与 skill 3.9.0 对齐的功能
+
+| 能力 | 在 MCP 上的样子 |
+|------|----------------|
+| 正向收窄 | `yce_search` 的 `path_prefix`（逗号分隔、项目内相对路径），结果里不会出现前缀之外的路径；绝对路径或含 `..` 由 CLI 判参数错误 |
+| 结果可信度说明 | 正文 `<search>` 开头的 `<notes>`，人读提示里同时提示先读它 |
+| 候选线索 | 正文里的 `<more-candidates>`（高分片段因输出预算没带正文），人读提示说明这是线索不是缺失 |
+| 查询写法 | 工具描述里直接写了「写行为不写标识符、一次一个意图、30 词内、写清框架或层」；宿主看不到 `SKILL.md`，只能靠这段描述 |
+| 补屏冷却 | 不需要新参数：诊断里的 `jev-screen-skip-reason=cooldown` 与 `jev-cooldown-remaining-ms` 随收据原样透传 |
+
+这里只做转发与说明：参数校验的上下界、模式分发、闸门判据都仍以 CLI 为唯一来源。
 
 ## 安装与启动
 
@@ -43,7 +55,7 @@ CLI 路径解析顺序：① 包相对 `mcp/../scripts/yce.js`；② 环境变�
 
 | 工具 | 转发的 CLI 调用 | 返回值 |
 |------|----------------|--------|
-| `yce_search` | `--mode search`（`mode=auto` 时先增强再检索），可叠 `--with-network` | 收据 JSON + 人读提示 |
+| `yce_search` | `--mode search`（`mode=auto` 时先增强再检索），可叠 `--with-network`；检索调优含 `path_prefix`（正向收窄子目录） | 收据 JSON + 人读提示 |
 | `yce_enhance` | `--mode enhance` | 收据 JSON + 人读提示 |
 | `yce_network_search` | `--mode network` | 收据 JSON + 人读提示 |
 | `yce_plan` | `--mode plan` | 收据 JSON + 人读提示 |

@@ -1150,10 +1150,16 @@ function scoreStructure(queryTerms, relPath, declarationNames) {
   let score = 0;
   const pathText = relPath.toLowerCase();
   const pathTokens = tokenizePath(relPath);
+  // `yce-ignore.mjs` has to answer a query that spells it `yceignore`. The
+  // literal path never contains that string, so the hyphen/underscore-stripped
+  // form is compared too; the length floor keeps short terms from matching
+  // across unrelated segment boundaries.
+  const compactPathText = pathText.replace(/[-_]/g, "");
   const declarationTokens = declarationNames.flatMap(splitIdentifier);
 
   for (const term of queryTerms) {
-    if (pathTokens.includes(term) || pathText.includes(term)) score += STRUCTURE_PATH_WEIGHT;
+    const compactHit = term.length >= 4 && compactPathText.includes(term);
+    if (pathTokens.includes(term) || pathText.includes(term) || compactHit) score += STRUCTURE_PATH_WEIGHT;
     if (declarationTokens.includes(term)) score += STRUCTURE_DECL_EXACT_WEIGHT;
     else if (declarationTokens.some((name) => name.startsWith(term) || term.startsWith(name))) {
       score += STRUCTURE_DECL_PREFIX_WEIGHT;

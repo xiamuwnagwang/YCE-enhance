@@ -48,6 +48,7 @@ node ./scripts/validate-yce-result.mjs <file> --expect-sha256 <xml_sha256> --exp
 | `<resolved-action>` | 实际动作：`enhance` / `search` / `enhance_then_search` / `network_search` / `*_with_network` / `plan` / `search_then_plan` / … |
 | `<enhanced executed success>` | 增强块；读 `<prompt>`、`<backend>`（`relay`/`local`）、`<runtime>`、`<recommended-skills>`、`<task-plan>` |
 | `<search result-present>` | 代码定位主结果在 `<result>`。`empty-result="true"` 时 success 仍可能为 true |
+| `<notes>` | 结果开头的白话说明，一行一条 `<note>`：空结果、远端失败改本地预排兜底、预排置信度低、补屏没跑（缺 key/无权益/请求失败/冷却中）、命中缓存。只由已有字段推导，不含新事实 |
 | `<network-search result-present>` | 外部事实；evidence / summaries。不要把 URL 当仓库路径 |
 | `<y-plan result-present>` | 规划正文在 `<plan>`。另有 `<backend>`、`<runtime>`、`<run-dir>`。只呈现，不自行执行 |
 | `<task-context present created-now>` | 任务锚点复述 |
@@ -59,6 +60,7 @@ node ./scripts/validate-yce-result.mjs <file> --expect-sha256 <xml_sha256> --exp
 |------------|------|
 | `<code-context budget-tokens used-tokens>` | 裁剪好的代码正文，拿到结果即可读，不必再自己去 Read 源文件。每个 `<file path start-line end-line>` 包一段 CDATA；超总预算的段只保留路径与行区间、不带正文。`--no-context` 或 `YCE_CODE_CONTEXT=false` 时整个元素不出现 |
 | `<related-symbols>` | grep 线索：出现在上面片段里、但定义不在已展示片段中的标识符，按被引用次数取前 8，每条 `<symbol name path line kind/>` 只给声明位置不给正文；在超过 15 个文件里都有声明的通用符号会被丢弃。无片段或没有可报告符号时整个元素不出现 |
+| `<more-candidates>` | 因输出预算没带正文的高分片段，属性 `note` 说明怎么用；每条 `<candidate path start-line end-line reason symbol/>`：`reason` 为 `budget`（预算不够）或 `unreadable`（文件读不到），`symbol` 是就近向上扫到的声明名（扫不到则不出现）。最多 20 条，全部能带正文时整个元素不出现。给出的是线索不是正文，用前自行打开文件 |
 | `<diagnostics>` | 检索过程诊断，标量字段走白名单输出（取不到值时该行省略） |
 
 `<diagnostics>` 与本地增强层相关的字段：
@@ -68,9 +70,11 @@ node ./scripts/validate-yce-result.mjs <file> --expect-sha256 <xml_sha256> --exp
 | `cache-hit` / `cache-age-ms` / `cache-fingerprint` / `cache-fingerprint-ms` | 结果缓存是否命中、条目年龄、工作区指纹及其耗时。开启缓存时 `cache-hit` 始终输出（未命中为 `false`） |
 | `related-symbols-elapsed-ms` | 关联符号一步的耗时（毫秒） |
 | `bootstrap-mode` / `bootstrap-remote-calls` | 生效的预排模式（`local`/`remote`）与远端 bootstrap 往返次数（本地预排下为 0） |
+| `path-prefixes` | 生效的收窄前缀（`--path-prefix`），逐条 `<path-prefix>`；没填时整个元素不出现 |
 | `prerank-candidates` / `prerank-elapsed-ms` / `prerank-total-elapsed-ms` / `prerank-lexical-hits` / `prerank-confidence` | 本地预排的候选数、打分耗时与置信度 |
 | `prerank-index-mode` / `prerank-index-hits` / `prerank-index-misses` / `prerank-index-load-ms` / `prerank-index-save-ms` | 持久预排索引的路径（`disk`/`memory`/`off`）、命中/未命中数及加载/保存耗时 |
-| `jev-screen-attempted` / `jev-screen-success` / `jev-screen-elapsed-ms` / `jev-screen-input-tokens` / `jev-screen-output-tokens` / `jev-screen-top-probability` / `jev-screen-skip-reason` / `jev-key-source` / `jev-key-id` / `jev-lease-error` | jev 补屏（TypeSafe Jev 判别）的执行状态、耗时、token 用量与 key 来源（`relay`/`env_fallback`/`none`）、租约错误。租约可下发第三方端点/模型（`base_url`/`model`），补屏实际打到的端点与模型随它走，缺省落回官方端点与 `jev-latest`；这两个字段本身不进 XML |
+| `jev-screen-attempted` / `jev-screen-success` / `jev-screen-elapsed-ms` / `jev-screen-input-tokens` / `jev-screen-output-tokens` / `jev-screen-top-probability` / `jev-screen-skip-reason` / `jev-key-source` / `jev-key-id` / `jev-lease-error` | jev 补屏（TypeSafe Jev 判别）的执行状态、耗时、token 用量与 key 来源（`relay`/`env_fallback`/`none`）、租约错误。租约可下发第三方端点/模型（`base_url`/`model`），补屏实际打到的端点与模型随它走，缺省落回官方端点与 `jev-latest`；这两个字段本身不进 XML。`skip-reason` 除既有的高置信/关开关/无权益/无候选/缺 key 外，还可能是 `cooldown` |
+| `jev-cooldown-remaining-ms` | 冷却窗口剩余毫秒数；本次处于冷却中才出现，其余情况该行省略 |
 | `jev-lease-prefetched` / `jev-lease-elapsed-ms` | jev 租约是否与本地预排并行，以及租约请求耗时；`YCE_JEV_LEASE_PREFETCH=0` 时前者为 `false` |
 | `usage-flush-detached` | 当前父进程是否在解析到完整 JSON 行后脱离、让引擎子进程继续刷新 usage 回执；缓存命中不重放该字段 |
 | `early-answer-prompt` | 本次实际使用的提示词臂；默认 `false`，仅 `YCE_EARLY_ANSWER=1` 为 `true` |

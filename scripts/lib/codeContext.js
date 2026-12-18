@@ -12,6 +12,11 @@ const EXPAND_MIN_LINES = 6;
 const EXPAND_PAD_LINES = 3;
 const PER_FILE_SEGMENT_CAP = 3;
 const CHARS_PER_TOKEN = 4;
+// Segments whose body did not fit the budget still carry a location signal.
+// They are reported as leads (path + line range + enclosing symbol) instead of
+// being silently dropped, capped so the list itself cannot grow the output.
+const MORE_CANDIDATES_MAX = 20;
+const MORE_CANDIDATES_SYMBOL_SCAN_LINES = 120;
 
 function integerOrNull(value) {
   const number = Number(value);
@@ -197,6 +202,7 @@ function buildCodeContext(input, options = {}) {
   if (sections.length === 0) return null;
 
   const output = [];
+  const dropped = [];
   const maxChars = budgetTokens * CHARS_PER_TOKEN;
   let usedChars = 0;
   let budgetExhausted = false;
@@ -210,11 +216,13 @@ function buildCodeContext(input, options = {}) {
     };
     if (!section.lines || section.lines.length === 0) {
       output.push(metadata);
+      dropped.push({ ...metadata, reason: "unreadable" });
       continue;
     }
 
     if (budgetExhausted) {
       output.push(metadata);
+      dropped.push({ ...metadata, reason: "budget" });
       continue;
     }
 
@@ -233,6 +241,7 @@ function buildCodeContext(input, options = {}) {
       bodySeen = true;
       if (!fitted) {
         output.push(metadata);
+        dropped.push({ ...metadata, reason: "budget" });
         budgetExhausted = true;
         continue;
       }
@@ -242,7 +251,19 @@ function buildCodeContext(input, options = {}) {
         content: fitted.content,
       });
       usedChars += fitted.content.length;
-      if (!fitted.complete) budgetExhausted = true;
+      if (!fitted.complete) {
+        // The tail of this very segment was cut. Report the unread part so the
+        // caller can open it locally instead of assuming the body is complete.
+        if (fitted.end < section.end) {
+          dropped.push({
+            path: section.path,
+            startLine: fitted.end + 1,
+            endLine: section.end,
+            reason: "budget",
+          });
+        }
+        budgetExhausted = true;
+      }
       continue;
     }
 
@@ -251,6 +272,7 @@ function buildCodeContext(input, options = {}) {
       usedChars += fullContent.length;
     } else {
       output.push(metadata);
+      dropped.push({ ...metadata, reason: "budget" });
       budgetExhausted = true;
     }
   }
@@ -259,7 +281,62 @@ function buildCodeContext(input, options = {}) {
     budgetTokens,
     usedTokens: Math.ceil(usedChars / CHARS_PER_TOKEN),
     files: output,
+    moreCandidates: buildMoreCandidates(dropped, sections),
   };
+}
+
+/**
+ * Resolve a symbol name for a segment by scanning backwards from its first
+ * line for the nearest declaration. Purely advisory: a wrong or missing name
+ * only costs a hint, never the location.
+ */
+function findEnclosingDeclaration(lines, startLine) {
+  if (!Array.isArray(lines) || lines.length === 0) return null;
+  const start = Math.min(lines.length, Math.max(1, startLine));
+  const floor = Math.max(1, start - MORE_CANDIDATES_SYMBOL_SCAN_LINES);
+  for (let line = start; line >= floor; line -= 1) {
+    const match = DECLARATION_LINE_RE.exec(String(lines[line - 1] || ""));
+    if (match) return match[2];
+  }
+  return null;
+}
+
+/**
+ * Turn the dropped segments into leads: path, line range, why the body is
+ * missing, and the enclosing symbol so the caller knows what lives there
+ * without opening the file first.
+ */
+function buildMoreCandidates(dropped, sections) {
+  if (!Array.isArray(dropped) || dropped.length === 0) return [];
+
+  const lineSource = new Map();
+  for (const section of sections) {
+    if (section.lines && !lineSource.has(section.path)) {
+      lineSource.set(section.path, section.lines);
+    }
+  }
+
+  const seen = new Set();
+  const candidates = [];
+  for (const item of dropped) {
+    const key = `${item.path}:${item.startLine}:${item.endLine}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const candidate = {
+      path: item.path,
+      startLine: item.startLine,
+      endLine: item.endLine,
+      reason: item.reason,
+    };
+    const lines = lineSource.get(item.path);
+    if (lines) {
+      const symbol = findEnclosingDeclaration(lines, item.startLine);
+      if (symbol) candidate.symbol = symbol;
+    }
+    candidates.push(candidate);
+    if (candidates.length >= MORE_CANDIDATES_MAX) break;
+  }
+  return candidates;
 }
 
 // This reproduces the observed intent of BCE's relatedSymbolHints
@@ -473,14 +550,17 @@ module.exports = {
   EXPAND_MIN_LINES,
   EXPAND_PAD_LINES,
   MERGE_GAP_LINES,
+  MORE_CANDIDATES_MAX,
   PER_FILE_SEGMENT_CAP,
   RELATED_SYMBOLS_MAX_FANOUT_FILES,
   RELATED_SYMBOLS_MAX_RESULTS,
   RELATED_SYMBOLS_MIN_IDENTIFIER_LENGTH,
   buildCodeContext,
+  buildMoreCandidates,
   buildRelatedSymbols,
   curateRanges,
   extractCandidateSymbols,
+  findEnclosingDeclaration,
   findSymbolDeclarations,
   mergeRanges,
   normalizeRanges,

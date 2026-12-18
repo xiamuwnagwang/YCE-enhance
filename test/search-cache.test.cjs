@@ -589,13 +589,15 @@ test("searchCache module: fingerprint stability, key composition, and expiry swe
     assert.notEqual(keyA, keyB);
     assert.equal(keyA, keyA2);
 
-    // v3: the key also invalidates rankings created before CJK bigrams.
-    // The key itself is a digest, so the revision is asserted through the
-    // exported constant rather than by substring-matching the hash.
-    assert.equal(CACHE_REVISION, "v3");
+    // v4: the key also carries --path-prefix, so a narrowed call never reads a
+    // whole-project entry. The key itself is a digest, so the revision is
+    // asserted through the exported constant rather than by substring-matching
+    // the hash.
+    assert.equal(CACHE_REVISION, "v4");
     const distinguishes = (patch, label) =>
       assert.notEqual(buildCacheKey({ ...baseKeyArgs, ...patch }), keyA, `${label} must change the key`);
     distinguishes({ excludePaths: ["vendor/**"] }, "excludePaths");
+    distinguishes({ pathPrefixes: ["internal/httpapi"] }, "pathPrefixes");
     distinguishes({ noJevScreen: true }, "noJevScreen");
     distinguishes({ maxCommands: 8 }, "maxCommands");
     distinguishes({ treeDepth: 2 }, "treeDepth");

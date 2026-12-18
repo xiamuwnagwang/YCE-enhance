@@ -8,6 +8,7 @@ const {
   loadRuntimeConfig,
   normalizeQuery,
   normalizeExcludePaths,
+  normalizePathPrefixes,
   parseArgs,
   serializeForStdout,
   toBoolean,
@@ -114,6 +115,7 @@ function buildSearchOptions(args, config) {
     maxResults: toBoundedInt(args["max-results"], { name: "max-results", min: 1, max: 30, fallback: config.yceEngineMaxResults }),
     treeDepth: toBoundedInt(args["tree-depth"], { name: "tree-depth", min: 0, max: 6, fallback: config.yceEngineTreeDepth }),
     excludePaths: args.exclude === undefined ? config.yceEngineExcludePaths : normalizeExcludePaths(args.exclude),
+    pathPrefixes: normalizePathPrefixes(args["path-prefix"]),
     repoMapMode,
     bootstrapMode,
     bootstrapEnabled: parseBootstrapEnabled(args, config.yceEngineBootstrapEnabled),
@@ -173,7 +175,7 @@ async function main() {
 
   if (args.help === true || args.h === true) {
     const payload = buildInvalidArgsResponse(
-      "Usage: node scripts/yce.js \"<query>\" [--mode auto|enhance|search|network|plan] [--task <id>|--no-task] [--with-network] [--network-profile quick|balanced|exhaustive] [--library <name>] [--repo <owner/name>] [--history <text>] [--cwd <path>] [--out <file|dir>] [--stdout-xml] [--xml-pretty] [--timeout-enhance-ms <n>] [--timeout-search-ms <n>] [--timeout-network-ms <n>] [--timeout-plan-ms <n>] [--with-search (plan)] [--search-context <text> (plan)] [--save <dir|file.md> (plan)] [--enable-web-search|--no-web-search (plan)] [--language zh-CN|en-US] [--plan-backend relay|local] [--enhance-backend relay|local] [--plan-provider claude|openai|openai-responses|gemini|codex|cursor|claude-code|qoder|kiro] [--plan-base-url <url>] [--plan-token <token>] [--plan-model <model>] [--plan-temperature <n>] [--max-turns 1-5] [--max-commands 1-20] [--max-results 1-30] [--tree-depth 0-6] [--exclude <glob[,glob]>] [--repo-map-mode classic|bootstrap_hotspot] [--bootstrap-mode local|remote] [--bootstrap-enabled true|false|--no-bootstrap] [--bootstrap-tree-depth 1-3] [--hotspot-top-k 0-8] [--hotspot-tree-depth 1-4] [--hotspot-max-bytes 16384-256000] [--bootstrap-max-turns 1-5] [--bootstrap-max-commands 1-20] [--no-jev-screen] [--no-search] [--no-context] [--no-cache] [--raw-events] [--json-pretty (legacy alias)] | node scripts/yce.js task <show [id]|list|check <n> --evidence <text>|done [--force]|new --goal <text> [--accept <text>]...> [--task <id>] [--cwd <path>]",
+      "Usage: node scripts/yce.js \"<query>\" [--mode auto|enhance|search|network|plan] [--task <id>|--no-task] [--with-network] [--network-profile quick|balanced|exhaustive] [--library <name>] [--repo <owner/name>] [--history <text>] [--cwd <path>] [--out <file|dir>] [--stdout-xml] [--xml-pretty] [--timeout-enhance-ms <n>] [--timeout-search-ms <n>] [--timeout-network-ms <n>] [--timeout-plan-ms <n>] [--with-search (plan)] [--search-context <text> (plan)] [--save <dir|file.md> (plan)] [--enable-web-search|--no-web-search (plan)] [--language zh-CN|en-US] [--plan-backend relay|local] [--enhance-backend relay|local] [--plan-provider claude|openai|openai-responses|gemini|codex|cursor|claude-code|qoder|kiro] [--plan-base-url <url>] [--plan-token <token>] [--plan-model <model>] [--plan-temperature <n>] [--max-turns 1-5] [--max-commands 1-20] [--max-results 1-30] [--tree-depth 0-6] [--exclude <glob[,glob]>] [--path-prefix <dir[,dir]>] [--repo-map-mode classic|bootstrap_hotspot] [--bootstrap-mode local|remote] [--bootstrap-enabled true|false|--no-bootstrap] [--bootstrap-tree-depth 1-3] [--hotspot-top-k 0-8] [--hotspot-tree-depth 1-4] [--hotspot-max-bytes 16384-256000] [--bootstrap-max-turns 1-5] [--bootstrap-max-commands 1-20] [--no-jev-screen] [--no-search] [--no-context] [--no-cache] [--raw-events] [--json-pretty (legacy alias)] | node scripts/yce.js task <show [id]|list|check <n> --evidence <text>|done [--force]|new --goal <text> [--accept <text>]...> [--task <id>] [--cwd <path>]",
       config,
       cwd
     );

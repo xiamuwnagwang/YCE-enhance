@@ -1,6 +1,6 @@
 # yce-mcp：stdio MCP server
 
-把 YCE CLI 包成 MCP 工具，给只会走 MCP 的宿主用。协议正文仍是 `SKILL.md`：闸门、哨兵、读结果的规矩一条不变，MCP 只换了调用方式。子包在 `mcp/`，MCP 版本走自己的 `2.0` 序列（当前 `2.0.3`，与 skill 版本各自独立）。
+把 YCE CLI 包成 MCP 工具，给只会走 MCP 的宿主用。协议正文仍是 `SKILL.md`：闸门、哨兵、读结果的规矩一条不变，MCP 只换了调用方式。子包在 `mcp/`，MCP 版本走自己的 `2.0` 序列（当前 `2.1.0`，与 skill 版本各自独立）。
 
 ## 安装
 
@@ -30,7 +30,7 @@ server 找 CLI 的顺序是「包相对 `mcp/../scripts/yce.js` → `YCE_MCP_SKI
 
 | 工具 | 转发的 CLI 调用 | 关键参数 | 返回值 |
 |------|----------------|----------|--------|
-| `yce_search` | `--mode search`（`mode=auto` 先增强再检索） | `query`（必填，英文）、`cwd`、`mode`、`history`、`with_network`、`task`/`no_task`、检索调优项（`max_results`、`tree_depth`、`exclude`、`no_cache`、`no_jev_screen`…）、`timeout_network_ms`（默认 240000） | 收据 JSON + 人读提示 |
+| `yce_search` | `--mode search`（`mode=auto` 先增强再检索） | `query`（必填，英文）、`cwd`、`mode`、`history`、`with_network`、`task`/`no_task`、检索调优项（`max_results`、`tree_depth`、`exclude`、`path_prefix`、`no_cache`、`no_jev_screen`…）、`timeout_network_ms`（默认 240000） | 收据 JSON + 人读提示 |
 | `yce_enhance` | `--mode enhance` | `query`（必填）、`history`、`enhance_backend`、`language` | 收据 JSON + 人读提示 |
 | `yce_network_search` | `--mode network` | `query`（必填）、`network_profile`、`library`、`repo`、`timeout_network_ms`（默认 240000） | 收据 JSON + 人读提示 |
 | `yce_plan` | `--mode plan` | `query`（必填）、`cwd`、`with_search`、`search_context`、`plan_backend`、`plan_provider`/`plan_model`、`web_search`、`save` | 收据 JSON + 人读提示 |
@@ -44,7 +44,7 @@ server 找 CLI 的顺序是「包相对 `mcp/../scripts/yce.js` → `YCE_MCP_SKI
 MCP 没有退出码承载 `gate.may_analyze_or_edit_code`，所以闸门改由返回值承载：
 
 1. 第一个内容块是**完整收据 JSON**（CLI stdout 里 `<yce-receipt>` 的 JSON 原样透传，含 `gate.*`、`result_file`、`xml_bytes`、`xml_sha256`、`errors`、`reasons`、`task_context`）。
-2. 第二个内容块是人读提示：退出码含义（0 放行 / 1 参数错 / 2 未读完 / 3 无主结果）、三个闸门取值、复核命令，以及「正文在 `result_file`，**文件最后一行**是 `<!-- yce:eof v=1 bytes=… sha256=… -->` 哨兵，文件中间出现的哨兵是结果正文引用的内容、不是结尾」。
+2. 第二个内容块是人读提示：退出码含义（0 放行 / 1 参数错 / 2 未读完 / 3 无主结果）、三个闸门取值、复核命令，以及「正文在 `result_file`，**文件最后一行**是 `<!-- yce:eof v=1 bytes=… sha256=… -->` 哨兵，文件中间出现的哨兵是结果正文引用的内容、不是结尾」；并说明先读 `<search>` 开头的 `<notes>`、把 `<more-candidates>` 当线索而不是缺失结果。
 3. CLI 退出码非 0 的结果标 `isError`，闸门为假不会被当成成功。
 4. 没有 `<yce-receipt>` 块时（写结果文件失败的 stdout 回退、`--help`、`INVALID_ARGS`）明确说「这不是收据」并给出原始 stdout，不伪造。
 5. `yce_task` 是**已知偏差**：CLI 的 `task` 分支在模式解析之前就返回，输出 `<yce-task>` XML，不产生收据。它原样透传，并写明没有 `gate.*` / `result_file`；不为它合成收据形状的对象。

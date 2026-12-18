@@ -26,6 +26,7 @@ import { ToolExecutor } from "./executor.mjs";
 import { scoreDirectories, scoreFiles, selectQueryRelevantNames, tokenize as tokenizeBM25 } from "./directory-scorer.mjs";
 import { isCjkToken } from "./lexicon.cjs";
 import { screenCandidates } from "./jevScreen.mjs";
+import { readJevCooldown, recordJevScreenOutcome } from "./jevCooldown.mjs";
 import { buildDirectoryTree } from "./tree-builder.mjs";
 
 // ─── Error Classification ──────────────────────────────────
@@ -218,6 +219,35 @@ function _mergeExcludePaths(excludePaths = []) {
     }
   }
   return merged;
+}
+
+// ─── Path scope (--path-prefix) ────────────────────────────
+
+// Prefixes narrow which subtrees a search may draw from. They are always
+// project-relative; anything else is dropped here rather than trusted, because
+// the CLI layer already rejected it and a second, looser check would only
+// create a way back in.
+function _normalizePathPrefixes(pathPrefixes = []) {
+  const out = [];
+  for (const raw of pathPrefixes || []) {
+    if (typeof raw !== "string") continue;
+    let p = raw.trim().replace(/\\/g, "/");
+    if (!p || p.startsWith("/") || /^[A-Za-z]:/.test(p)) continue;
+    p = p.replace(/^\.\//, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
+    if (!p || p === "." || p.split("/").includes("..")) continue;
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+
+// `internal/httpapi` covers `internal/httpapi/bce.go` and the directory's own
+// files, but not the sibling `internal/httpapi2`. Comparing whole segments
+// keeps a prefix from matching by string accident.
+function _matchesPathPrefix(relPath, prefixes = []) {
+  if (!prefixes || prefixes.length === 0) return true;
+  const p = String(relPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!p) return false;
+  return prefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`));
 }
 
 // ─── System Prompt Template ────────────────────────────────
@@ -999,6 +1029,7 @@ async function _runLocalBootstrapPhase({
   query,
   projectRoot,
   excludePaths,
+  pathPrefixes = [],
   maxResults,
   noJevScreen = false,
   // Pre-dispatched with the main /yce/lease-key response, so it costs no
@@ -1021,13 +1052,20 @@ async function _runLocalBootstrapPhase({
   const prefetchLease = entitled === true && !noJevScreen && process.env.YCE_JEV_LEASE_PREFETCH !== "0";
   const prefetchAbort = prefetchLease ? new AbortController() : null;
   const prefetchedLease = prefetchLease ? _leaseJevKey({ signal: prefetchAbort.signal }) : null;
-  const topDirs = _listTopLevelDirs(projectRoot, excludePaths);
+  // A narrowed search scores the prefixes themselves instead of the project's
+  // top-level directories: enumerateScorableFiles accepts nested paths, so the
+  // walk starts at the requested subtrees and never visits their siblings.
+  const topDirs = pathPrefixes.length > 0
+    ? pathPrefixes
+    : _listTopLevelDirs(projectRoot, excludePaths);
   const local = scoreFiles(query, projectRoot, topDirs, excludePaths, {
     maxResults,
     candidateLimit: Math.max(80, Number(maxResults) || 10),
   });
   const validatedCandidates = _filterExistingCandidates(local.candidatePool || [], projectRoot);
-  let candidates = validatedCandidates.accepted;
+  let candidates = pathPrefixes.length > 0
+    ? validatedCandidates.accepted.filter((candidate) => _matchesPathPrefix(candidate?.path, pathPrefixes))
+    : validatedCandidates.accepted;
   const jevCandidates = _selectJevCandidates(candidates, LOCAL_JEV_MAX_CANDIDATES, local.semanticGap === true);
   const jev = {
     attempted: false,
@@ -1052,7 +1090,13 @@ async function _runLocalBootstrapPhase({
     leaseElapsedMs: null,
     // true|false from the relay, null when it never said.
     entitled,
+    // Milliseconds left on a cooldown opened by earlier screen failures; null
+    // when no cooldown was in effect for this run.
+    cooldownRemainingMs: null,
   };
+  // Read once, before any screen decision: a cooldown opened by the previous
+  // searches is the reason this one does not spend its 5s wall again.
+  const jevCooldown = noJevScreen ? { active: false, remainingMs: 0 } : readJevCooldown();
   let jevPoolApplied = false;
   // Nothing awaits a prefetched lease the screen will not use; the fetch is
   // aborted so a slow relay does not keep this process alive for nothing.
@@ -1077,6 +1121,13 @@ async function _runLocalBootstrapPhase({
     jev.skipReason = "not_entitled";
   } else if (jevCandidates.length === 0) {
     jev.skipReason = "no_candidates";
+    discardPrefetchedLease();
+  } else if (jevCooldown.active) {
+    // The screen failed on the previous searches; asking it again right away
+    // would only spend the same wall and fail the same way. The local ranking
+    // below is exactly what a failed screen falls back to anyway.
+    jev.skipReason = "cooldown";
+    jev.cooldownRemainingMs = jevCooldown.remainingMs;
     discardPrefetchedLease();
   } else {
     // Lease first, use second. The relay pool is the preferred source, the
@@ -1138,6 +1189,12 @@ async function _runLocalBootstrapPhase({
       jev.outputTokens = screened.outputTokens ?? null;
       jev.topProbability = screened.topProbability ?? null;
       jev.skipReason = screened.ok ? null : screened.reason || "request_failed";
+      const afterScreen = recordJevScreenOutcome({
+        ok: screened.ok === true,
+        reason: jev.skipReason,
+        attempted: true,
+      });
+      if (afterScreen.active) jev.cooldownRemainingMs = afterScreen.remainingMs;
       if (screened.ok && Array.isArray(screened.candidates)) {
         jev.reorderApplied = !(
           Number.isFinite(screened.topProbability) && screened.topProbability < JEV_TOP_PROBABILITY_FLOOR
@@ -2861,17 +2918,67 @@ function _buildSubtreeForDir(projectRoot, dir, levels = 2) {
   }
 }
 
+// Repo map for `--path-prefix`: one tree per requested subtree, rooted at
+// /codebase/<prefix>. A prefix that does not exist on disk is reported in the
+// map rather than silently dropped, so "the code is not there" stays visible.
+function _buildPrefixRepoMap(projectRoot, pathPrefixes, treeDepth, excludePaths = []) {
+  const excludeRegexes = excludePaths.length ? excludePaths.map(_excludePatternToRegex) : [];
+  const depth = treeDepth === 0 ? 2 : Math.max(1, Math.min(6, Number(treeDepth) || 2));
+  const perPrefixBytes = Math.max(16 * 1024, Math.floor(MAX_TREE_BYTES / Math.max(1, pathPrefixes.length)));
+  const chunks = [];
+  for (const prefix of pathPrefixes) {
+    const abs = join(projectRoot, prefix);
+    let isDir = false;
+    try {
+      isDir = statSync(abs).isDirectory();
+    } catch {
+      isDir = false;
+    }
+    if (!isDir) {
+      chunks.push(`/codebase/${prefix}\n  (no such directory under the project root)`);
+      continue;
+    }
+    try {
+      chunks.push(
+        buildDirectoryTree(abs, {
+          maxDepth: depth,
+          excludeRegexes,
+          virtualRoot: `/codebase/${prefix}`,
+          maxBytes: perPrefixBytes,
+        }),
+      );
+    } catch {
+      chunks.push(`/codebase/${prefix}\n  (failed to generate subtree)`);
+    }
+  }
+  const tree = chunks.join("\n");
+  return {
+    tree,
+    depth,
+    sizeBytes: Buffer.byteLength(tree, "utf-8"),
+    fellBack: false,
+    autoDepth: treeDepth === 0,
+  };
+}
+
 function buildOptimizedRepoMap({
   query,
   projectRoot,
   treeDepth,
   excludePaths,
+  pathPrefixes = [],
   optimizer = {},
   bootstrapHints = null,
   onProgress = null,
 }) {
   const log = (msg) => onProgress?.(msg);
   const cfg = { ...REPO_MAP_OPTIMIZER_DEFAULTS, ...(optimizer || {}) };
+  if (pathPrefixes.length > 0) {
+    // A narrowed search has no use for hotspot picking: the caller already
+    // named the subtree, so the map is built from those roots and nothing
+    // outside them is ever shown to the model.
+    return { ..._buildPrefixRepoMap(projectRoot, pathPrefixes, treeDepth, excludePaths), strategy: "path_prefix", hotDirs: [] };
+  }
   if (cfg.mode === "classic") {
     const base = getRepoMap(projectRoot, treeDepth, excludePaths);
     return {
@@ -3089,7 +3196,7 @@ function _parseAnswerRanges(fileBody) {
   return { ranges, invalid };
 }
 
-function _parseAnswer(xmlText, projectRoot, knownCandidates = [], validatePaths = true) {
+function _parseAnswer(xmlText, projectRoot, knownCandidates = [], validatePaths = true, pathPrefixes = []) {
   const files = [];
   const byPath = new Map();
   const mergedPaths = [];
@@ -3134,6 +3241,14 @@ function _parseAnswer(xmlText, projectRoot, knownCandidates = [], validatePaths 
 
     const parsed = _parseAnswerRanges(fm[3]);
     invalidRanges += parsed.invalid;
+
+    // The model can still read outside the requested subtree (it drives rg and
+    // readfile itself), so the answer is filtered here as well: a path outside
+    // every prefix never reaches the caller.
+    if (!_matchesPathPrefix(rel, pathPrefixes)) {
+      removedPaths.push(originalRel);
+      continue;
+    }
 
     if (_mergeAnswerFile(files, byPath, { path: rel, full_path: fullPath, ranges: parsed.ranges })) mergedPaths.push(rel);
   }
@@ -3205,6 +3320,7 @@ async function _searchImpl({
   treeDepth = 3,
   timeoutMs = 30000,
   excludePaths = [],
+  pathPrefixes = [],
   repoMapMode = "bootstrap_hotspot",
   bootstrapTreeDepth = 1,
   hotspotTopK = 4,
@@ -3220,6 +3336,7 @@ async function _searchImpl({
   const log = (msg) => onProgress?.(msg);
   projectRoot = resolve(projectRoot);
   const effectiveExcludePaths = _mergeExcludePaths(excludePaths);
+  const effectivePathPrefixes = _normalizePathPrefixes(pathPrefixes);
   const explicitApiKey = Boolean(apiKey);
   let initialUsageContext = null;
   let relayManaged = false;
@@ -3395,6 +3512,7 @@ async function _searchImpl({
         query,
         projectRoot,
         excludePaths: effectiveExcludePaths,
+        pathPrefixes: effectivePathPrefixes,
         maxResults,
         noJevScreen,
         // Already in hand from the main lease, before prerank — the screen
@@ -3478,6 +3596,7 @@ async function _searchImpl({
     projectRoot,
     treeDepth,
     excludePaths: effectiveExcludePaths,
+    pathPrefixes: effectivePathPrefixes,
     optimizer: {
       mode: repoMapMode,
       bootstrapTreeDepth,
@@ -3501,7 +3620,13 @@ async function _searchImpl({
   // burying them after a 120 KB tree is what left the remote loop rediscovering
   // paths it had already been handed.
   const candidatePrefix = localCandidateSection ? `\n\n${localCandidateSection}` : "";
-  const userContent = `Problem Statement: ${query}${candidatePrefix}\n\nRepo Map (tree -L ${actualDepth} /codebase):\n\`\`\`text\n${repoMap}\n\`\`\``;
+  // A narrowed search tells the model so: the answer parser drops out-of-scope
+  // paths anyway, and a model that does not know would spend turns rediscovering
+  // that the hard way.
+  const scopeSection = effectivePathPrefixes.length > 0
+    ? `\n\nSearch scope: ${effectivePathPrefixes.map((p) => `/codebase/${p}`).join(", ")} only. Files outside this scope are removed from the final answer.`
+    : "";
+  const userContent = `Problem Statement: ${query}${candidatePrefix}${scopeSection}\n\nRepo Map (tree -L ${actualDepth} /codebase):\n\`\`\`text\n${repoMap}\n\`\`\``;
 
   const messages = [
     { role: 5, content: systemPrompt },
@@ -3535,6 +3660,7 @@ async function _searchImpl({
     contextTrimmed,
     projectRoot,
     repoMapStrategy,
+    pathPrefixes: effectivePathPrefixes,
     hotDirs,
     excludePaths: effectiveExcludePaths,
     turnsUsed,
@@ -3659,6 +3785,7 @@ async function _searchImpl({
         projectRoot,
         bootstrapHints?.candidatePool || [],
         bootstrapHints?.source !== "remote",
+        effectivePathPrefixes,
       );
       if (
         result.files.length === 0 &&
@@ -3930,6 +4057,9 @@ function _buildStructuredDiagnostics(result, options) {
     repo_map_strategy: meta.repoMapStrategy || options.repoMapMode || "bootstrap_hotspot",
     hot_dirs: Array.isArray(meta.hotDirs) ? meta.hotDirs : [],
     exclude_paths: Array.isArray(meta.excludePaths) ? meta.excludePaths : [...(options.excludePaths || [])],
+    path_prefixes: Array.isArray(meta.pathPrefixes)
+      ? meta.pathPrefixes
+      : _normalizePathPrefixes(options.pathPrefixes || []),
     max_turns: options.maxTurns ?? 3,
     max_commands: options.maxCommands ?? 8,
     max_results: options.maxResults ?? 10,
@@ -3981,6 +4111,7 @@ function _buildStructuredDiagnostics(result, options) {
     // collapse it into null.
     jev_screen_entitled: meta.jevScreen?.entitled ?? null,
     jev_screen_skip_reason: meta.jevScreen?.skipReason || null,
+    jev_cooldown_remaining_ms: meta.jevScreen?.cooldownRemainingMs ?? null,
     jev_key_source: meta.jevScreen?.keySource || null,
     jev_key_id: meta.jevScreen?.keyId || null,
     jev_lease_error: meta.jevScreen?.leaseError || null,
@@ -4058,6 +4189,9 @@ export const __test = {
   leaseJevKey: _leaseJevKey,
   reportJevUsage: _reportJevUsage,
   correctLocalCandidatePath: _correctLocalCandidatePath,
+  normalizePathPrefixes: _normalizePathPrefixes,
+  matchesPathPrefix: _matchesPathPrefix,
+  buildPrefixRepoMap: _buildPrefixRepoMap,
   parseAnswer: _parseAnswer,
   parseToolCall: _parseToolCall,
   extractStreamError: _extractStreamError,

@@ -22,7 +22,9 @@ const { spawnSync } = require("node:child_process");
 // each other's results. Bumping the revision orphans every v1 entry instead of
 // letting a stale one be read under the new composition rules.
 // v3: W5 added CJK bigrams, so v2 Chinese-query rankings are stale.
-const CACHE_REVISION = "v3";
+// v4: --path-prefix narrows the search, so a v3 entry written for the whole
+// project must not be served to a narrowed call (and vice versa).
+const CACHE_REVISION = "v4";
 const DEFAULT_TTL_MS = 21600000; // 6h
 const DISABLED_VALUES = new Set(["0", "false", "no", "off"]);
 
@@ -267,6 +269,7 @@ function buildCacheKey({
   maxCommands,
   treeDepth,
   excludePaths = [],
+  pathPrefixes = [],
   repoMapMode,
   bootstrapEnabled,
   bootstrapMode,
@@ -288,6 +291,14 @@ function buildCacheKey({
       .map((item) => String(item)),
   )].sort();
 
+  // Sorted for the same reason: two calls that scope the same subtrees in a
+  // different order ask the same question.
+  const normalizedPrefixes = [...new Set(
+    (Array.isArray(pathPrefixes) ? pathPrefixes : [pathPrefixes])
+      .filter((item) => item !== undefined && item !== null)
+      .map((item) => String(item)),
+  )].sort();
+
   // JSON over a fixed-order array rather than a delimiter join: `query` is
   // free-form user text and exclude globs are near-arbitrary, so any separator
   // character is one a value could contain.
@@ -301,6 +312,7 @@ function buildCacheKey({
     argvInt(maxCommands),
     argvInt(treeDepth),
     normalizedExcludes,
+    normalizedPrefixes,
     argvFlagString(repoMapMode),
     // Only an explicit false flips the engine to --no-bootstrap.
     bootstrapEnabled === false,

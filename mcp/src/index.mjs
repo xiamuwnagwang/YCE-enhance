@@ -189,6 +189,12 @@ function buildCliResult(toolName, run) {
       `result_file=${data.result_file}（xml_bytes=${data.xml_bytes}，xml_sha256=${data.xml_sha256}）。`,
     );
     notes.push(SENTINEL_NOTE);
+    // The two elements this version adds are only useful if the host knows how
+    // to read them: <notes> says how far to trust the result, and
+    // <more-candidates> is a lead list rather than missing data.
+    notes.push(
+      "读正文时先看 <search> 开头的 <notes>：空结果、本地降级、预排低置信、补屏未参与或冷却中、缓存命中都会在那里写明；有 <more-candidates> 说明高分片段因输出预算没带正文，按路径本地打开或加 path_prefix 重查，不要当成没有结果。",
+    );
     notes.push(
       `分页读正文用 yce_read_result；复核用（在 ${SKILL.root} 下执行）：node ./scripts/validate-yce-result.mjs "${data.result_file}" --expect-sha256 ${data.xml_sha256} --expect-bytes ${data.xml_bytes}`,
     );
@@ -272,6 +278,14 @@ const searchTuningFields = {
   max_results: z.number().int().optional(),
   tree_depth: z.number().int().optional(),
   exclude: z.string().optional().describe("排除 glob，多个用逗号分隔。"),
+  path_prefix: z
+    .string()
+    .optional()
+    .describe(
+      "正向收窄：只在这些项目内相对子目录里检索，多个用逗号分隔，例如 "
+      + "`internal/httpapi,ui/src`。与 exclude 相反方向使用；填了之后结果里不会出现前缀"
+      + "之外的路径。必须是相对路径，绝对路径或含 `..` 的值会被判参数错误。",
+    ),
   repo_map_mode: z.enum(["classic", "bootstrap_hotspot"]).optional(),
   bootstrap_mode: z.enum(["local", "remote"]).optional(),
   no_bootstrap: z.boolean().optional(),
@@ -300,6 +314,7 @@ function pushSearchTuningArgs(argv, args) {
   pushValue(argv, "max-results", args.max_results);
   pushValue(argv, "tree-depth", args.tree_depth);
   pushValue(argv, "exclude", args.exclude);
+  pushValue(argv, "path-prefix", args.path_prefix);
   pushValue(argv, "repo-map-mode", args.repo_map_mode);
   pushValue(argv, "bootstrap-mode", args.bootstrap_mode);
   pushBool(argv, "no-bootstrap", args.no_bootstrap);
@@ -435,7 +450,14 @@ server.registerTool(
   {
     title: "YCE 代码检索",
     description:
-      "跑 scripts/yce.js 做仓库代码检索（mode=search；mode=auto 会先增强提示词再检索）。query 用准确简洁的英文，标识符/路径/报错原文保持原样。返回完整收据 JSON，正文在 result_file。",
+      "跑 scripts/yce.js 做仓库代码检索（mode=search；mode=auto 会先增强提示词再检索）。query 用准确简洁的英文，标识符/路径/报错原文保持原样。返回完整收据 JSON，正文在 result_file。"
+      + " "
+      + "查询写法（MCP 宿主看不到 SKILL.md，只能靠这段描述）：描述行为而不是标识符，"
+      + "`where are login failures rate limited` 比 `loginFailCount` 更容易命中；一次只写一个意图，"
+      + "多个问题分多次调用；写明框架或所在层（例如 `Gin middleware for admin auth`）能帮助消歧；"
+      + "控制在 30 个词以内。已知大致目录时传 path_prefix 收窄，比反复改写 query 更有效。"
+      + "结果开头的 <notes> 说明这次结果该怎么读；<more-candidates> 是因输出预算没带正文的高分片段，"
+      + "需要时本地打开或按 path_prefix 重查。",
     inputSchema: {
       query: z.string().min(1).describe("英文检索意图。"),
       mode: z.enum(["search", "auto"]).optional().describe("默认 search；需求模糊时用 auto。"),

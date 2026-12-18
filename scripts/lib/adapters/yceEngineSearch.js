@@ -116,6 +116,7 @@ async function runYceEngineSearch({
   maxCommands,
   treeDepth,
   excludePaths = [],
+  pathPrefixes = [],
   repoMapMode,
   bootstrapEnabled = true,
   bootstrapMode = "local",
@@ -207,6 +208,7 @@ async function runYceEngineSearch({
       maxCommands,
       treeDepth,
       excludePaths,
+      pathPrefixes,
       repoMapMode,
       bootstrapEnabled,
       bootstrapMode,
@@ -259,6 +261,7 @@ async function runYceEngineSearch({
   if (Number.isInteger(maxCommands)) args.push("--max-commands", String(maxCommands));
   if (Number.isInteger(treeDepth)) args.push("--tree-depth", String(treeDepth));
   for (const excludePath of excludePaths) args.push("--exclude", String(excludePath));
+  for (const pathPrefix of pathPrefixes) args.push("--path-prefix", String(pathPrefix));
   if (repoMapMode) args.push("--repo-map-mode", String(repoMapMode));
   if (bootstrapMode) args.push("--bootstrap-mode", String(bootstrapMode));
   if (Number.isInteger(bootstrapTreeDepth)) args.push("--bootstrap-tree-depth", String(bootstrapTreeDepth));

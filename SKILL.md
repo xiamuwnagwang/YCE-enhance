@@ -1,6 +1,6 @@
 ---
 name: yce
-version: 3.8.9
+version: 3.9.0
 description: |
   当任务既需要把模糊需求说清楚，又需要去代码库里把实现找出来时使用。适用于"帮我看看这块逻辑在哪""优化任务后再搜代码""增强后检索""auto search""YCE"等场景。
   需要当前外部信息、官方库文档、竞品/行业调研时用 `--mode network` 或 `--with-network`。
@@ -58,6 +58,9 @@ node ./scripts/validate-yce-result.mjs "<result_file>" --expect-sha256 <xml_sha2
 | 变量 | 默认 | 作用 |
 |------|------|------|
 | `YCE_JEV_SCREEN` | 开 | `false` 关闭 jev 补屏（prerank 低置信时的可选语义加速）；单次调用用 `--no-jev-screen`，MCP 走 `yce_search` 的 `no_jev_screen`。补屏端点接近 5s 预算时常超时，关掉后本地预排自动兜底 |
+| `YCE_JEV_COOLDOWN` | 开 | `0`/`false`/`off`/`no` 关闭补屏冷却。连续失败达到阈值后自动跳过补屏一段时间，不再每次搜索都白等同一个 5s 墙；跳过的这次只用本地预排，结果与补屏失败时的兜底完全一致 |
+| `YCE_JEV_COOLDOWN_FAILURES` | 2 | 连续多少次可冷却的失败后开冷却窗口（`timeout`、`request_failed`、`fetch_unavailable`、`http_5xx` 算；缺 key、无权益、高置信跳过不算） |
+| `YCE_JEV_COOLDOWN_SECONDS` | 300 | 冷却窗口长度（秒） |
 | `YCE_JEV_LEASE_PREFETCH` | 开 | `0` 恢复预排完成后再申请 jev 租约 |
 | `YCE_PRERANK_INDEX` | 开 | `0` 禁用持久预排索引并恢复逐文件读取 |
 | `YCE_PRERANK_INDEX_DIR` | `~/.cache/yce-engine/prerank-index` | 覆盖预排索引目录 |
@@ -68,6 +71,30 @@ node ./scripts/validate-yce-result.mjs "<result_file>" --expect-sha256 <xml_sha2
 | `YCE_USE_ENV_PROXY` | 开 | `0`/`false`/`off`/`no` 关闭「按进程环境里的代理变量给 node 注入 `--use-env-proxy`」。对支持该参数的版本生效（Node ≥ 22.21 / ≥ 24.5，运行时按 `process.allowedNodeEnvironmentFlags` 判定），只认 `HTTP(S)_PROXY`（大小写都可，小写优先），`ALL_PROXY` 是 http(s) 形态时镜像过去、socks 形态不动。`fetch failed` 类租约/检索失败先按这个开关排查：写进 `.env` 的代理键也会被采用，供 GUI 拉起的 MCP 用（GUI 不继承 shell 代理变量） |
 
 环境里显式设了代理变量就优先用它；没有任何代理变量时才回退到 `.env` 里的代理键（只取代理键，其余键不灌进子进程）。
+
+## 查询与收窄要领
+
+YCE 不替你猜意图，query 写得好不好直接决定命中率：
+
+- **写行为，不写标识符**：`where are login failures rate limited` 比 `loginFailCount` 更容易命中；确切的标识符、路径、报错原文才原样保留。
+- **一次一个意图**：两个问题分两次调用，复合 query 会让三路召回互相稀释。
+- **写清框架或所在层**（`Gin middleware for admin auth`）：这一步能消掉大部分歧义。
+- **控制在 30 词以内**：多余的修饰词只会加入噪声 token。
+- **已知大致目录就收窄**：`--path-prefix internal/httpapi,ui/src` 比反复改写 query 更有效，结果里不会出现前缀之外的路径。
+
+判断结果能不能信，先读结果开头的 `<notes>`：它说明这次是空结果、本地降级、预排置信度低，还是补屏没参与。`<more-candidates>` 列出因输出预算没带正文的高分片段，需要时本地打开，或按 `--path-prefix` 重查。
+
+## 检索质量怎么量
+
+改分词、打分、索引或候选池之前先跑尺子，改完再跑一次对比：
+
+```bash
+node ./scripts/eval-retrieval.mjs                               # 当前基线
+node ./scripts/eval-retrieval.mjs --json --out .tmp/eval.json    # 存一份基线
+node ./scripts/eval-retrieval.mjs --compare .tmp/eval.json       # 对比，出现回退会退出码 1
+```
+
+它只量不需要 relay 的本地预排（BM25 + 结构分 + probe 三路 RRF），给出 hit@1、hit@k 与 MRR；远程 agent 循环与补屏不在其中，不会拿假数字充数。新增用例写进 `test/fixtures/retrieval-eval.json`。
 
 ## 敏感信息
 
@@ -113,6 +140,7 @@ node ./scripts/yce.js "整理这个任务" --mode enhance --enhance-backend loca
 
 - CLI 退出码与 `scripts/validate-yce-result.mjs` 同一套语义：`0` 放行，`2` 未读完，`3` 无主结果。
 - 完整结果只在 `result_file`。按文件分段读，读到 `yce:eof` 哨兵为止；禁止把终端内容当完整结果。
+- `<search>` 开头的 `<notes>` 说明这次结果该信到什么程度（空结果、本地降级、预排低置信、补屏未参与、缓存命中），有就先读它再读片段。
 - `--help` 也是 XML 且 exit 0，但 `resolved-action` 为空、`INVALID_ARGS`，不是检索成功。
 - 契约与标签：[xml-contract.md](references/xml-contract.md)
 - 走 MCP 而不是命令行时，工具表与契约映射见 [mcp.md](references/mcp.md)（闸门与哨兵规则不变）

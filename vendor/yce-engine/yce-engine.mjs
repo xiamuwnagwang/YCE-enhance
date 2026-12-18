@@ -44,6 +44,7 @@ Options:
       --tree-depth <n>            Repo tree depth, 0 for auto (default: 0)
       --timeout-ms <n>            Request timeout (default: 30000)
       --exclude <patterns>        Comma-separated excludes; may be repeated
+      --path-prefix <dirs>        Comma-separated project-relative subtrees to search; may be repeated
       --repo-map-mode <mode>      classic or bootstrap_hotspot
       --bootstrap-tree-depth <n>  Bootstrap tree depth
       --hotspot-top-k <n>         Hotspot directory count
@@ -86,6 +87,24 @@ function pushExclude(target, raw) {
   }
 }
 
+function normalizePathPrefixes(raw) {
+  const out = [];
+  for (const item of String(raw).split(",")) {
+    let trimmed = item.trim().replace(/\\/g, "/");
+    if (!trimmed) continue;
+    if (trimmed.startsWith("/") || /^[A-Za-z]:/.test(trimmed)) {
+      throw new Error(`--path-prefix must be project-relative, received: ${item}`);
+    }
+    trimmed = trimmed.replace(/^\.\//, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
+    if (!trimmed || trimmed === ".") continue;
+    if (trimmed.split("/").includes("..")) {
+      throw new Error(`--path-prefix must stay inside the project, received: ${item}`);
+    }
+    out.push(trimmed);
+  }
+  return out;
+}
+
 function parseArgs(argv) {
   const opts = {
     projectRoot: process.cwd(),
@@ -95,6 +114,7 @@ function parseArgs(argv) {
     treeDepth: 0,
     timeoutMs: 30000,
     excludePaths: [],
+    pathPrefixes: [],
     repoMapMode: "bootstrap_hotspot",
     bootstrapEnabled: true,
     bootstrapTreeDepth: 1,
@@ -146,6 +166,10 @@ function parseArgs(argv) {
         break;
       case "--exclude":
         pushExclude(opts.excludePaths, takeValue(argv, i, arg));
+        i++;
+        break;
+      case "--path-prefix":
+        opts.pathPrefixes.push(...normalizePathPrefixes(takeValue(argv, i, arg)));
         i++;
         break;
       case "--repo-map-mode":
@@ -206,6 +230,7 @@ function parseArgs(argv) {
 
   opts.projectRoot = resolve(opts.projectRoot);
   opts.excludePaths = [...new Set(opts.excludePaths)];
+  opts.pathPrefixes = [...new Set(opts.pathPrefixes)];
   validateOptions(opts);
   return opts;
 }
@@ -365,6 +390,7 @@ async function main() {
       treeDepth: opts.treeDepth,
       timeoutMs: opts.timeoutMs,
       excludePaths,
+      pathPrefixes: opts.pathPrefixes,
       repoMapMode: opts.repoMapMode,
       bootstrapTreeDepth: opts.bootstrapTreeDepth,
       hotspotTopK: opts.hotspotTopK,

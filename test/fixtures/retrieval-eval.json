@@ -1,0 +1,71 @@
+{
+  "name": "yce-skill-self",
+  "note": "Each case asks for something this repository actually implements. `expect` lists the files a correct answer must include; the first one found in the prerank pool sets the rank. Add a case whenever a search you ran by hand got the right file for a reason worth protecting.",
+  "cases": [
+    {
+      "id": "result-receipt-writer",
+      "query": "which module writes the result file and the small stdout receipt",
+      "expect": ["scripts/lib/resultSink.js"]
+    },
+    {
+      "id": "search-cache-key",
+      "query": "where is the content-addressed search cache key built and read",
+      "expect": ["scripts/lib/searchCache.js"]
+    },
+    {
+      "id": "jev-screen-request",
+      "query": "where is the jev choice screen HTTP request built and its candidates scored",
+      "expect": ["vendor/yce-engine/lib/jevScreen.mjs"]
+    },
+    {
+      "id": "related-symbols",
+      "query": "how are related symbols discovered with ripgrep for declarations",
+      "expect": ["scripts/lib/codeContext.js"]
+    },
+    {
+      "id": "yce-ignore-file",
+      "query": "where is the project .yceignore file parsed into exclude patterns",
+      "expect": ["vendor/yce-engine/lib/yce-ignore.mjs"]
+    },
+    {
+      "id": "task-card-create",
+      "query": "where is a task card created and resolved from the task plan",
+      "expect": ["scripts/lib/taskCard.js"]
+    },
+    {
+      "id": "prerank-index-persist",
+      "query": "where is the persistent prerank index saved and loaded per file",
+      "expect": ["vendor/yce-engine/lib/prerank-index.mjs"]
+    },
+    {
+      "id": "prompt-enhance-adapter",
+      "query": "where is the prompt enhancement request sent to the relay",
+      "expect": ["scripts/lib/adapters/promptEnhance.js"]
+    },
+    {
+      "id": "engine-cli-args",
+      "query": "where are the yce engine command line arguments parsed and validated",
+      "expect": ["vendor/yce-engine/yce-engine.mjs"]
+    },
+    {
+      "id": "lexicon-tokenizer",
+      "query": "where are identifiers split on camelCase and tokenized with CJK bigrams",
+      "expect": ["vendor/yce-engine/lib/lexicon.cjs"]
+    },
+    {
+      "id": "windows-command-filter",
+      "query": "where are the Windows process command filters defined and validated",
+      "expect": ["vendor/yce-engine/lib/windows-process-command.mjs"]
+    },
+    {
+      "id": "tree-builder",
+      "query": "where is the directory tree text built for the repo map",
+      "expect": ["vendor/yce-engine/lib/tree-builder.mjs"]
+    },
+    {
+      "id": "exclude-merge",
+      "query": "where are the default exclude paths merged with the caller list",
+      "expect": ["vendor/yce-engine/lib/core.mjs"]
+    }
+  ]
+}
